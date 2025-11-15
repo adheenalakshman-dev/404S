@@ -1,0 +1,118 @@
+!pip install nglview
+import nglview
+from Bio import SeqIO, pairwise2
+from Bio.PDB import PDBParser, PPBuilder, PDBList # Import PDBList
+from Bio.Align import MultipleSeqAlignment
+from Bio.SeqRecord import SeqRecord
+from Bio.Seq import Seq
+
+# =========================================================================
+# EXTRACT SEQUENCES FROM PDB (404S)
+# =========================================================================
+def extract_pdb_sequences(pdb_file_path):
+    parser = PDBParser(QUIET=True)
+    structure = parser.get_structure("protein", pdb_file_path)
+
+    ppb = PPBuilder()
+    sequences = []
+
+    for model in structure:
+        for chain in model:
+            peptides = ppb.build_peptides(chain)
+            if len(peptides) > 0:
+                seq = peptides[0].get_sequence()
+                seq_record = SeqRecord(Seq(str(seq)), id=f"{pdb_file_path}_{chain.id}")
+                sequences.append(seq_record)
+
+    return sequences
+
+# PAIRWISE ALIGNMENTS
+def simple_pairwise(sequences):
+    print("\nPAIRWISE ALIGNMENTS\n" + "="*40)
+    for i in range(len(sequences)):
+        for j in range(i+1, len(sequences)):
+            s1 = sequences[i]
+            s2 = sequences[j]
+            print(f"\n- {s1.id} VS {s2.id} ---")
+            alignments = pairwise2.align.globalxx(s1.seq, s2.seq)
+            if alignments:
+                aln = alignments[0]
+                print(pairwise2.format_alignment(*aln))
+            else:
+                print("No alignment found.")
+
+# MULTIPLE SEQUENCE ALIGNMENT (MANUAL)
+def simple_msa(sequences):
+    print("\n" + "="*60)
+    print("MULTIPLE SEQUENCE ALIGNMENT")
+    print("="*60)
+    print("\nOriginal sequence lengths: ")
+    for seq in sequences:
+        print(f"{seq.id}: {len(seq.seq)} aa")
+
+    # LONGEST sequence = reference
+    reference = max(sequences, key=lambda s: len(s.seq))
+    ref_len = len(reference.seq)
+    print(f"\nUsing {reference.id} as reference\n")
+
+    aligned = [SeqRecord(reference.seq, id=reference.id)]
+    for seq in sequences:
+        if seq.id == reference.id:
+            continue
+        # Use globalds for better alignment with gaps
+        alignment = pairwise2.align.globalds(reference.seq, seq.seq, 2, -1, -0.5, -0.1)
+        if alignment:
+            aligned_seq = alignment[0][1] # aligned version of seq2
+            # Ensure the aligned sequence is of Seq object
+            aligned.append(SeqRecord(Seq(aligned_seq), id=seq.id))
+        else:
+            print(f"Warning: No alignment found for {seq.id}")
+
+    # All sequences must be of the same length for MultipleSeqAlignment
+    # This part needs careful handling if lengths are different after pairwise alignment
+    # For simplicity, let's assume globalds gives roughly comparable lengths
+    # A more robust MSA would involve padding or trimming.
+    # As a workaround, we'll ensure all sequences are the same length as the reference for MSA object creation.
+    final_aligned_records = []
+    for rec in aligned:
+        if len(rec.seq) < ref_len:
+            final_aligned_records.append(SeqRecord(rec.seq + Seq('-' * (ref_len - len(rec.seq))), id=rec.id))
+        elif len(rec.seq) > ref_len:
+            final_aligned_records.append(SeqRecord(rec.seq[:ref_len], id=rec.id))
+        else:
+            final_aligned_records.append(rec)
+
+    msa = MultipleSeqAlignment(final_aligned_records)
+
+    print("\nAlignment Results:")
+    print(f"Number of sequences: {len(msa)}")
+    print(f"Final alignment length: {msa.get_alignment_length()} aa")
+    print("\nAligned Sequences (first 100 aa):")
+    for r in msa:
+        s = str(r.seq)
+        print(f"{r.id:20}: {s[:100]}{'...' if len(s)>100 else ''}")
+
+    print("\nAlignment statistics: ")
+    for r in msa:
+        seq_str = str(r.seq)
+        gaps = seq_str.count('-')
+        percent = (gaps / len(seq_str)) * 100 if len(seq_str) > 0 else 0
+        print(f"{r.id:20}: {len(seq_str)} aa, {gaps} gaps ({percent:.1f} %)")
+    return msa
+
+# DOWNLOAD PDB FILE & RUN
+pdb_id = "404S"
+pdbl = PDBList()
+# Retrieve the PDB file, the function returns the full path
+pdb_file_path = pdbl.retrieve_pdb_file(pdb_id, pdir='.', file_format="pdb") # pdir='.' saves to current directory
+# extract chain sequences
+sequences = extract_pdb_sequences(pdb_file_path)
+
+# Ensure sequences were extracted successfully
+if not sequences:
+    raise ValueError(f"No sequences extracted from PDB file: {pdb_file_path}. Check file content and PDBParser.")
+
+# run pairwise
+simple_pairwise(sequences)
+# run MSA
+msa_result = simple_msa(sequences)
